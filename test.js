@@ -164,6 +164,34 @@ assert.strictEqual(M.wifiRowsEqual(sorted, [
 assert.strictEqual(M.wifiRowsEqual(null, sorted), false)
 assert.strictEqual(M.wifiRowsEqual([null], [null]), false)
 
+// wifiStateKey: order-independent state fingerprint
+assert.strictEqual(M.wifiStateKey([]), "")
+assert.strictEqual(M.wifiStateKey(null), "")
+var n1 = { name: "Home", connected: false, known: true, stateChanging: false, security: "wpa2" }
+var n2 = { name: "Cafe", connected: false, known: false, stateChanging: false, security: "open" }
+assert.strictEqual(M.wifiStateKey([n1, n2]), M.wifiStateKey([n2, n1]))
+assert.notStrictEqual(M.wifiStateKey([n1, n2]), M.wifiStateKey([{ name: "Home", connected: true, known: true, stateChanging: false, security: "wpa2" }, n2]))
+assert.notStrictEqual(M.wifiStateKey([n1, n2]), M.wifiStateKey([{ name: "Home", connected: false, known: false, stateChanging: false, security: "wpa2" }, n2]))
+assert.notStrictEqual(M.wifiStateKey([n1, n2]), M.wifiStateKey([{ name: "Home", connected: false, known: true, stateChanging: true, security: "wpa2" }, n2]))
+assert.notStrictEqual(M.wifiStateKey([n1, n2]), M.wifiStateKey([{ name: "Home", connected: false, known: true, stateChanging: false, security: "wpa3" }, n2]))
+
+// sortWifiRows with held list: preserves row order and signal while typing passphrase
+var held = [
+  { connected: false, known: false, ssid: "Weak", signal: 30, security: "wpa2" },
+  { connected: false, known: false, ssid: "Strong", signal: 80, security: "wpa2" }
+]
+var rescanned = [
+  { connected: false, known: false, ssid: "NewStrong", signal: 95, security: "wpa2" },
+  { connected: false, known: false, ssid: "Weak", signal: 88, security: "wpa2" },
+  { connected: false, known: false, ssid: "Strong", signal: 20, security: "wpa2" },
+  { connected: true, known: true, ssid: "Active", signal: 50, security: "wpa2" }
+]
+var heldSorted = M.sortWifiRows(rescanned, held)
+assert.deepStrictEqual(heldSorted.map(function(r) { return r.ssid }), ["Active", "Weak", "Strong", "NewStrong"])
+assert.strictEqual(heldSorted[1].signal, 30)
+assert.strictEqual(heldSorted[2].signal, 80)
+assert.strictEqual(heldSorted[3].signal, 95)
+
 // credentials / forget
 assert.strictEqual(M.requiresCredentials("wpa2", "open", "owe"), true)
 assert.strictEqual(M.requiresCredentials("open", "open", "owe"), false)

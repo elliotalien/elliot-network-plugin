@@ -141,6 +141,7 @@ Panel {
   readonly property bool selectedIsActiveRoute: routeIface !== "" && routeIface === selectedIface
   readonly property bool statsForSelected: isNonWifiRoute || routeIface === "" || selectedIsActiveRoute
   readonly property var wifiNetworkObjects: wifiDevice && wifiDevice.networks ? wifiDevice.networks.values : []
+  readonly property string wifiStateKey: Model.wifiStateKey(wifiNetworkObjects)
   readonly property var connectedWifiNetwork: findConnectedWifiNetwork()
   // Header and bar-icon state reflects the live connection on any radio,
   // not the dropdown selection. The list and the stats grid are per-adapter;
@@ -219,6 +220,7 @@ Panel {
 
   // Index into `wifiNetworks` for keyboard navigation. -1 = no selection.
   property int selectedIndex: -1
+  property var cursorSsid: null
   property bool wifiActionFocused: false
   property bool cursorActive: false
 
@@ -505,6 +507,8 @@ Panel {
         selectedIndex = passwordIndex
         focusSection = "wifi"
       }
+    } else if (cursorSsid !== null && wifiIndexForSsid(cursorSsid) >= 0) {
+      selectedIndex = wifiIndexForSsid(cursorSsid)
     } else if (selectedIndex >= wifiNetworks.length) {
       selectedIndex = wifiNetworks.length - 1
     } else if (selectedIndex < 0 && opened) {
@@ -533,7 +537,8 @@ Panel {
   // NetworkManager emits per-network updates in bursts during a scan. Coalesce
   // them into one model rebuild instead of re-sorting the whole list and
   // re-rendering the ListView for every individual AP change.
-  onWifiNetworkObjectsChanged: networksSyncDebounce.restart()
+  onWifiNetworkObjectsChanged: if (opened) networksSyncDebounce.restart()
+  onWifiStateKeyChanged: if (opened) Qt.callLater(syncWifiNetworks)
 
   // Rows display Connected only for the route-owning radio, so a route move
   // (other radio takes over, Ethernet/VPN wins, route drops) must repaint
@@ -596,6 +601,12 @@ Panel {
     if (anyWifiDeviceConnected) return "wifi"
     if (activeWifiNetwork) return "wifi"
     return "disconnected"
+  }
+  onKindChanged: {
+    if (opened && kind === "wifi" && !bandProc.running) {
+      bandProc.command = ["omarchy-network-band"]
+      bandProc.running = true
+    }
   }
   // Signal comes from the network object when the scan list has it; when the
   // panel is closed the list can be empty while the device flag above is
@@ -818,10 +829,14 @@ Panel {
         nets.push(row)
       }
     }
-    var sorted = Model.sortWifiRows(nets)
-    if (!Model.wifiRowsEqual(wifiNetworks, sorted)) wifiNetworks = sorted
+    var sorted = Model.sortWifiRows(nets, passwordSsid !== "" ? wifiNetworks : null)
+    if (!Model.wifiRowsEqual(wifiNetworks, sorted)) {
+      var selected = wifiNetworks[selectedIndex]
+      cursorSsid = selected ? selected.ssid : null
+      wifiNetworks = sorted
+    }
     wifiStationAvailable = !!wifiDevice
-    scanning = false
+    if (!scanRestart.running) scanning = false
   }
 
   function wifiSectionTitle(index) {
@@ -833,7 +848,7 @@ Panel {
   }
 
   function updateDns(raw) {
-    var value = String(raw || "").trim()
+    var value = String(raw || "").trim().split("\n")[0].trim()
     dnsProvider = value || "DHCP"
   }
 
@@ -1187,7 +1202,10 @@ Panel {
     id: scanDone
     interval: 1500
     repeat: false
-    onTriggered: root.syncWifiNetworks()
+    onTriggered: {
+      root.scanning = false
+      root.syncWifiNetworks()
+    }
   }
 
   Timer {
@@ -1931,13 +1949,13 @@ Panel {
             id: delegateColumn
             width: parent.width
             spacing: Style.space(4)
+            topPadding: index > 0 && sectionTitle !== "" ? Style.space(8) : 0
 
             PanelSectionHeader {
               visible: sectionTitle !== ""
               text: sectionTitle
               foreground: root.bar.foreground
               fontFamily: root.bar.fontFamily
-              height: visible ? implicitHeight : 0
             }
 
             NetworkRow {
@@ -2290,7 +2308,6 @@ Panel {
           // height when empty so rows without status keep a tight one-line look.
           text: row.statusText
           visible: row.statusText !== ""
-          height: visible ? implicitHeight : 0
           color: row.statusColor
           font.family: root.bar.fontFamily
           font.pixelSize: Style.font.caption
@@ -2393,7 +2410,6 @@ Panel {
         Row {
           visible: root.caMode === "file"
           width: parent.width
-          height: visible ? implicitHeight : 0
           spacing: Style.space(6)
 
           PanelActionButton {
