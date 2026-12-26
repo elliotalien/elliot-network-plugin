@@ -350,6 +350,24 @@ function sortWifiRows(rows) {
   return nets
 }
 
+function wifiRowsEqual(a, b) {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (var i = 0; i < a.length; i++) {
+    var x = a[i]
+    var y = b[i]
+    if (!x || !y) return false
+    if (x.ssid !== y.ssid
+        || x.connected !== y.connected
+        || x.known !== y.known
+        || x.signal !== y.signal
+        || x.security !== y.security) {
+      return false
+    }
+  }
+  return true
+}
+
 function wifiSectionTitle(wifiNetworks, index) {
   var networks = Array.isArray(wifiNetworks) ? wifiNetworks : []
   if (index < 0 || index >= networks.length) return ""
@@ -454,6 +472,7 @@ if (typeof module !== "undefined") {
     wifiRow: wifiRow,
     displayConnected: displayConnected,
     sortWifiRows: sortWifiRows,
+    wifiRowsEqual: wifiRowsEqual,
     wifiSectionTitle: wifiSectionTitle,
     requiresCredentials: requiresCredentials,
     canForgetNetwork: canForgetNetwork,

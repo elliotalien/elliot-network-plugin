@@ -101,8 +101,7 @@ Panel {
     // The radio an action was running on vanished: its connect can never
     // complete now, so release the busy state instead of freezing every row
     // until the 30s timeout.
-    if (actionIface !== ""
-        && (wifiDevices || []).map(function(d) { return adapterIface(d) }).indexOf(actionIface) === -1) {
+    if (actionIface !== "" && wifiIfaces.indexOf(actionIface) === -1) {
       actionTimeout.stop()
       actionSsid = ""
       actionKind = ""
@@ -111,8 +110,7 @@ Panel {
     }
     // A suppressed adapter that vanished has nothing to restore — its device
     // object carries a fresh autoconnect flag if it ever comes back.
-    if (suppressedAutoconnectIface !== ""
-        && (wifiDevices || []).map(function(d) { return adapterIface(d) }).indexOf(suppressedAutoconnectIface) === -1) {
+    if (suppressedAutoconnectIface !== "" && wifiIfaces.indexOf(suppressedAutoconnectIface) === -1) {
       suppressedAutoconnectIface = ""
     }
     // wifiIfaces membership feeds displayConnected; a radio vanishing can
@@ -136,12 +134,12 @@ Panel {
   // Default-route interface as a plain string. The displayed Connected flag
   // follows it (Model.displayConnected), so rows rebuild when it changes.
   readonly property string routeIface: info.iface || ""
-  readonly property bool isNonWifiRoute: !!info.iface && wifiIfaces.indexOf(info.iface) === -1
+  readonly property bool isNonWifiRoute: routeIface !== "" && wifiIfaces.indexOf(routeIface) === -1
   // `info` always describes the default route. When it is Wi-Fi on the other
   // radio (dropdown views the idle adapter), the stats grid shows "--"
   // instead of the other adapter's numbers. Non-Wi-Fi routes stay global.
-  readonly property bool selectedIsActiveRoute: !!info.iface && info.iface === selectedIface
-  readonly property bool statsForSelected: isNonWifiRoute || !info.iface || selectedIsActiveRoute
+  readonly property bool selectedIsActiveRoute: routeIface !== "" && routeIface === selectedIface
+  readonly property bool statsForSelected: isNonWifiRoute || routeIface === "" || selectedIsActiveRoute
   readonly property var wifiNetworkObjects: wifiDevice && wifiDevice.networks ? wifiDevice.networks.values : []
   readonly property var connectedWifiNetwork: findConnectedWifiNetwork()
   // Header and bar-icon state reflects the live connection on any radio,
@@ -273,7 +271,7 @@ Panel {
   readonly property bool bandBusy: pendingBand !== ""
   // The speed test needs an interface to test, so its hero action only
   // appears once there is one.
-  readonly property bool canRunSpeedTest: !!info.iface
+  readonly property bool canRunSpeedTest: routeIface !== ""
   property int bandIndex: 0
   // The band section has up to two cursor rows: the Automatic switch on the
   // header line, then the pills. Same shape as wifiActionFocused.
@@ -442,11 +440,13 @@ Panel {
       // the first refresh: a remembered selection only makes sense while
       // that adapter is still connected — otherwise reopening the panel
       // would sit on a dead adapter while the live one is on the other entry.
+      var prevDevice = wifiDevice
       adapterIndex = Model.selectConnectedIndex(
         (wifiDevices || []).map(function(d) { return !!(d && d.connected) }),
         adapterIndex)
-      suppressAutoconnectForIdleSelection()
-      refresh(true)
+      var switchedDevice = wifiDevice !== prevDevice
+      if (!switchedDevice) suppressAutoconnectForIdleSelection()
+      refresh(!switchedDevice)
       selectedIndex = wifiNetworks.length > 0 ? 0 : -1
       wifiActionFocused = false
       focusSection = wifiNetworks.length > 0 ? "wifi" : "dns"
@@ -459,6 +459,8 @@ Panel {
       // the 100ms window reuses the running timer and re-enables the scanner
       // almost immediately, undoing the deferral #6605 restored.
       scanRestart.stop()
+      scanDone.stop()
+      networksSyncDebounce.stop()
       // Reset throughput tracking so the next open doesn't compute a fake
       // rate from a sample taken minutes ago.
       prevSampleTime = 0
@@ -518,7 +520,13 @@ Panel {
     // Suppress before the scanner goes on: enabling a scan is what gives
     // NetworkManager the visibility it needs to autoconnect the idle radio.
     suppressAutoconnectForIdleSelection()
-    setScannerEnabled(true)
+    if (opened) {
+      scanning = true
+      setScannerEnabled(false)
+      scanRestart.restart()
+    } else {
+      setScannerEnabled(false)
+    }
     syncWifiNetworks()
   }
 
@@ -582,7 +590,7 @@ Panel {
   // reliable signal. "Route isn't the wired NIC" is not — bridges (br0,
   // virbr0), bonds, VLANs and a second Ethernet port all fail that test too
   // and would be mislabeled VPN.
-  readonly property bool isVpnRoute: Model.isVpnInterface(info.iface || "")
+  readonly property bool isVpnRoute: Model.isVpnInterface(routeIface)
   readonly property string kind: {
     if (wiredDevice && wiredDevice.connected) return "ethernet"
     if (anyWifiDeviceConnected) return "wifi"
@@ -625,14 +633,16 @@ Panel {
 
   function refresh(scanWifi) {
     if (scanWifi === undefined) scanWifi = false
-    if (!detailsProc.running) detailsProc.running = true
-    if (!dnsProc.running) {
-      dnsProc.command = ["bash", "-c", root.dnsCommand("")]
-      dnsProc.running = true
-    }
-    if (!bandProc.running) {
-      bandProc.command = ["omarchy-network-band"]
-      bandProc.running = true
+    if (opened) {
+      if (!detailsProc.running) detailsProc.running = true
+      if (!dnsProc.running) {
+        dnsProc.command = ["omarchy-dns"]
+        dnsProc.running = true
+      }
+      if ((kind === "wifi" || bandBusy) && !bandProc.running) {
+        bandProc.command = ["omarchy-network-band"]
+        bandProc.running = true
+      }
     }
     // A closed panel has no nearby-network list to fill, and bare refresh()
     // reaches here from action completion, timeouts and construction.
@@ -640,8 +650,8 @@ Panel {
       if (scanWifi) {
         scanning = true
         setScannerEnabled(false)
-        scanRestart.start()
-      } else {
+        scanRestart.restart()
+      } else if (!scanRestart.running) {
         setScannerEnabled(true)
       }
     }
@@ -771,7 +781,7 @@ Panel {
     // default route changes, even on early returns below.
     var selected = connectedWifiNetwork
     var selectedObjects = wifiNetworkObjects
-    var routeIface = (info && info.iface) ? String(info.iface) : ""
+    var currentRouteIface = root.routeIface
     var devices = wifiDevices || []
     var fallback = null
     for (var i = 0; i < devices.length; i++) {
@@ -785,7 +795,7 @@ Panel {
       for (var j = 0; j < networks.length; j++) {
         if (networks[j] && networks[j].connected) {
           if (!fallback) fallback = networks[j]
-          if (routeIface !== "" && adapterIface(device) === routeIface) return networks[j]
+          if (currentRouteIface !== "" && adapterIface(device) === currentRouteIface) return networks[j]
         }
       }
       if (devConnected && !fallback && selected && device === wifiDevice) fallback = selected
@@ -808,7 +818,8 @@ Panel {
         nets.push(row)
       }
     }
-    wifiNetworks = Model.sortWifiRows(nets)
+    var sorted = Model.sortWifiRows(nets)
+    if (!Model.wifiRowsEqual(wifiNetworks, sorted)) wifiNetworks = sorted
     wifiStationAvailable = !!wifiDevice
     scanning = false
   }
@@ -881,7 +892,7 @@ Panel {
     }
 
     root.pendingDnsProvider = provider
-    actionProc.command = ["bash", "-c", root.dnsCommand(provider)]
+    actionProc.command = ["omarchy-dns", provider]
     actionProc.running = true
     root.close()
   }
@@ -1148,7 +1159,7 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  Component.onCompleted: refresh()
+  Component.onCompleted: syncWifiNetworks()
 
   // Pulls everything we want about the active route's interface in one shot.
   Process {
@@ -1208,7 +1219,7 @@ Panel {
     id: bandPoll
     interval: 15000
     repeat: true
-    running: root.opened
+    running: root.opened && (root.kind === "wifi" || root.bandBusy)
     onTriggered: {
       if (bandProc.running) return
       bandProc.command = ["omarchy-network-band"]
@@ -1619,7 +1630,6 @@ Panel {
           var idx = root.adapterNames.indexOf(v)
           if (idx >= 0 && idx !== root.adapterIndex) {
             root.adapterIndex = idx
-            root.refresh(true)
           }
           // selectCurrent() assigns `value` imperatively, which destroys the
           // binding above — the label would freeze on the last pick while
@@ -1633,7 +1643,7 @@ Panel {
 
       // Connection details: transfer metrics first, then IP/Gateway.
       Column {
-        visible: !!root.info.iface
+        visible: root.routeIface !== ""
         width: parent.width
         spacing: Style.spacing.labelGap
 
@@ -1775,10 +1785,10 @@ Panel {
           opacity: root.bandPillsVisible ? 1 : 0
 
           Behavior on height {
-            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
           }
           Behavior on opacity {
-            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
           }
 
           Row {
@@ -2052,27 +2062,6 @@ Panel {
       root.connectEnterprise(net.ssid, root.identityText, root.passwordText, root.caMode, root.caFilePath, root.domainText.trim())
     }
 
-    Connections {
-      target: row.net ? root.networkForSsid(row.net.ssid) : null
-      function onConnectionFailed(reason) {
-        // Background auto-connect retries fire this too; only reprompt for
-        // the connect started from this panel. Checked before
-        // failNetworkAction, which clears the action state.
-        var ours = root.actionKind === "connect" && root.actionSsid === (row.net.ssid || "")
-        root.failNetworkAction(root.networkForSsid(row.net.ssid), reason)
-        if (ours && root.shouldRepromptPassphrase(reason, row.requiresCredentials)) root.openPasswordPrompt(row.net.ssid)
-      }
-      function onConnectedChanged() {
-        if (row.net) root.checkActionCompletion(root.networkForSsid(row.net.ssid))
-      }
-      function onKnownChanged() {
-        if (row.net) root.checkActionCompletion(root.networkForSsid(row.net.ssid))
-      }
-      function onStateChangingChanged() {
-        if (row.net) root.checkActionCompletion(root.networkForSsid(row.net.ssid))
-      }
-    }
-
     readonly property string statusText: {
       // The right-edge status text carries Connected / busy state,
       // so the second line only surfaces failures. Collapses to zero height
@@ -2090,7 +2079,7 @@ Panel {
       return Qt.darker(root.bar.foreground, 1.5)
     }
 
-    implicitHeight: rowBody.implicitHeight + (isPasswordOpen ? passwordPanel.implicitHeight + Style.spacing.md : 0)
+    implicitHeight: rowBody.implicitHeight + (passwordPanelLoader.active && passwordPanelLoader.item ? passwordPanelLoader.item.implicitHeight + Style.spacing.md : 0)
 
     MouseArea {
       id: rowMouse
@@ -2319,7 +2308,7 @@ Panel {
         root.failureSsid = ""
         root.failureReason = ""
         root.failureIface = ""
-        pwField.forceActiveFocus()
+        if (passwordPanelLoader.item) passwordPanelLoader.item.focusPassphrase()
       }
     }
 
@@ -2327,19 +2316,26 @@ Panel {
     // don't have saved credentials for, or when a connect fails because the
     // saved passphrase is wrong. Submitting (Enter or the check button) fires
     // connect; Esc cancels back to the row.
-    Item {
-      id: passwordPanel
-      visible: row.isPasswordOpen
+    Loader {
+      id: passwordPanelLoader
+      active: row.isPasswordOpen
+      visible: active
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.top: rowMouse.bottom
       anchors.leftMargin: Style.space(10)
       anchors.rightMargin: Style.space(10)
       anchors.topMargin: Style.space(4)
-      implicitHeight: (idField.visible ? idField.implicitHeight + Style.space(4) : 0)
-        + (enterpriseBox.visible ? enterpriseBox.implicitHeight + Style.space(4) : 0)
-        + pwField.implicitHeight + Style.spacing.rowGap
-      height: implicitHeight
+      height: item ? item.implicitHeight : 0
+      sourceComponent: Component {
+        Item {
+          id: passwordPanel
+          function focusPassphrase() { pwField.forceActiveFocus() }
+          width: passwordPanelLoader.width
+          implicitHeight: (idField.visible ? idField.implicitHeight + Style.space(4) : 0)
+            + (enterpriseBox.visible ? enterpriseBox.implicitHeight + Style.space(4) : 0)
+            + pwField.implicitHeight + Style.spacing.rowGap
+          height: implicitHeight
 
       TextField {
         id: idField
@@ -2506,6 +2502,8 @@ Panel {
         foreground: root.bar.foreground
         fontFamily: root.bar.fontFamily
         onClicked: row.submitCredentials()
+      }
+        }
       }
     }
   }

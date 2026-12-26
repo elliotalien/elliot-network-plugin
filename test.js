@@ -134,6 +134,36 @@ assert.strictEqual(M.wifiSectionTitle(sorted, 2), "OTHER NETWORKS")
 assert.strictEqual(M.wifiSectionTitle(sorted, 1), "")
 assert.strictEqual(M.wifiSectionTitle([], 0), "")
 
+// wifiRowsEqual: structural equality to avoid ListView delegate churn
+assert.strictEqual(M.wifiRowsEqual(sorted, sorted), true)
+assert.strictEqual(M.wifiRowsEqual(sorted, sorted.map(function(r) {
+  return { connected: r.connected, known: r.known, ssid: r.ssid, signal: r.signal, security: r.security }
+})), true)
+assert.strictEqual(M.wifiRowsEqual(sorted, sorted.slice(0, 2)), false)
+assert.strictEqual(M.wifiRowsEqual(sorted, [sorted[1], sorted[0], sorted[2]]), false)
+assert.strictEqual(M.wifiRowsEqual(sorted, [
+  { connected: sorted[0].connected, known: sorted[0].known, ssid: sorted[0].ssid, signal: 89, security: sorted[0].security },
+  sorted[1], sorted[2]
+]), false)
+assert.strictEqual(M.wifiRowsEqual(sorted, [
+  { connected: false, known: sorted[0].known, ssid: sorted[0].ssid, signal: sorted[0].signal, security: sorted[0].security },
+  sorted[1], sorted[2]
+]), false)
+assert.strictEqual(M.wifiRowsEqual(sorted, [
+  { connected: sorted[0].connected, known: false, ssid: sorted[0].ssid, signal: sorted[0].signal, security: sorted[0].security },
+  sorted[1], sorted[2]
+]), false)
+assert.strictEqual(M.wifiRowsEqual(sorted, [
+  { connected: sorted[0].connected, known: sorted[0].known, ssid: "X", signal: sorted[0].signal, security: sorted[0].security },
+  sorted[1], sorted[2]
+]), false)
+assert.strictEqual(M.wifiRowsEqual(sorted, [
+  { connected: sorted[0].connected, known: sorted[0].known, ssid: sorted[0].ssid, signal: sorted[0].signal, security: "open" },
+  sorted[1], sorted[2]
+]), false)
+assert.strictEqual(M.wifiRowsEqual(null, sorted), false)
+assert.strictEqual(M.wifiRowsEqual([null], [null]), false)
+
 // credentials / forget
 assert.strictEqual(M.requiresCredentials("wpa2", "open", "owe"), true)
 assert.strictEqual(M.requiresCredentials("open", "open", "owe"), false)
