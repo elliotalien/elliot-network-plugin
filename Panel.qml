@@ -40,7 +40,7 @@ Panel {
   property var info: ({})  // { iface, type, ip, prefix, gateway, speed, duplex, ssid, signal, freq, bitrate, rx_bytes, tx_bytes, router_ping_ms, internet_ping_ms }
 
   // Throughput tracking. Rates are computed as deltas between successive
-  // `omarchy-network-status --verbose` samples (~1.5s apart via detailsPoll).
+  // `omarchy-network-status --verbose` samples (~2s apart via detailsPoll).
   // We hold "prev" alongside a timestamp so the first sample after open or
   // after an interface switch doesn't manufacture a spike.
   property real prevRxBytes: 0
@@ -522,7 +522,10 @@ Panel {
     syncWifiNetworks()
   }
 
-  onWifiNetworkObjectsChanged: syncWifiNetworks()
+  // NetworkManager emits per-network updates in bursts during a scan. Coalesce
+  // them into one model rebuild instead of re-sorting the whole list and
+  // re-rendering the ListView for every individual AP change.
+  onWifiNetworkObjectsChanged: networksSyncDebounce.restart()
 
   // Rows display Connected only for the route-owning radio, so a route move
   // (other radio takes over, Ethernet/VPN wins, route drops) must repaint
@@ -1176,6 +1179,13 @@ Panel {
     onTriggered: root.syncWifiNetworks()
   }
 
+  Timer {
+    id: networksSyncDebounce
+    interval: 120
+    repeat: false
+    onTriggered: root.syncWifiNetworks()
+  }
+
   Process {
     id: dnsProc
     stdout: StdioCollector {
@@ -1196,7 +1206,7 @@ Panel {
   // and band availability only moves when a scan turns up a new BSSID.
   Timer {
     id: bandPoll
-    interval: 4000
+    interval: 15000
     repeat: true
     running: root.opened
     onTriggered: {
@@ -1233,7 +1243,7 @@ Panel {
   // as soon as NetworkManager finishes activating a connection.
   Timer {
     id: detailsPoll
-    interval: 1500
+    interval: 2000
     repeat: true
     running: root.opened
     onTriggered: if (!detailsProc.running) detailsProc.running = true
